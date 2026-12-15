@@ -1,0 +1,55 @@
+# ============================================================================
+# Snort 3 (3.10.x) - Phát hiện DoS TCP PSH+ACK flood
+#
+# LƯU Ý: không có pcap PSH+ACK flood để kiểm chứng. PSH+ACK là cờ của HẦU HẾT
+# traffic TCP có dữ liệu, nên KHÔNG thể đếm tốc độ PSH+ACK đơn thuần:
+#   - benign-user-activity: tới 1.787 gói PSH+ACK/giây từ một nguồn (tải file/video)
+#   - attack-dos-hulk: 5.356/giây từ một nguồn (tấn công, nhưng trong kết nối thật)
+# Vì vậy các rule dưới đây tìm dấu hiệu BẤT THƯỜNG của flood PSH+ACK (thường giả
+# mạo nguồn, không có handshake, payload rỗng/nhỏ), chứ không đếm tổng PSH+ACK.
+#
+# Mức nền đo trên 3 file benign (tối đa trên một nguồn/1 giây):
+#   - PSH+ACK payload rỗng (dsize 0)      : 0
+#   - PSH+ACK payload 1-10 byte            : 6
+#   - PSH+ACK thuộc kết nối chưa thấy SYN  : 9 (kết nối đã mở trước khi bắt gói)
+#   -> ngưỡng bên dưới cao hơn mức nền hàng chục lần.
+#
+# Rule 1700001 dựa vào flow:not_established nên phụ thuộc cấu hình stream_tcp.
+# Nếu Snort đã "nhặt" kết nối giữa chừng (midstream) thì nên dùng 1700002/3.
+# Kiểm tra trên mẫu của bạn bằng -A alert_fast trước khi dùng thật.
+# ============================================================================
+
+# 1. PSH+ACK không thuộc kết nối đã thiết lập (không qua bắt tay 3 bước)
+alert tcp any any -> $HOME_NET any ( \
+    msg:"TCP PSH+ACK flood without established session (from single source)"; \
+    flags:PA,12; flow:not_established; \
+    detection_filter:track by_src,count 100,seconds 1; \
+    classtype:attempted-dos; sid:1700001; rev:1;)
+
+# 1b. Cùng dấu hiệu nhưng tổng hợp theo đích (nguồn bị giả mạo, mỗi IP chỉ vài gói)
+alert tcp any any -> $HOME_NET any ( \
+    msg:"TCP PSH+ACK flood without established session (against single host)"; \
+    flags:PA,12; flow:not_established; \
+    detection_filter:track by_dst,count 500,seconds 1; \
+    classtype:attempted-dos; sid:1700002; rev:1;)
+
+# 2. PSH+ACK không có dữ liệu: ngăn xếp TCP bình thường hầu như không gửi
+alert tcp any any -> $HOME_NET any ( \
+    msg:"TCP PSH+ACK flood with empty payload"; \
+    flags:PA,12; dsize:0; \
+    detection_filter:track by_src,count 50,seconds 1; \
+    classtype:attempted-dos; sid:1700003; rev:1;)
+
+# 3. PSH+ACK payload rất nhỏ với tốc độ cao (đặc trưng flood hping3-style có -d nhỏ)
+alert tcp any any -> $HOME_NET any ( \
+    msg:"TCP PSH+ACK flood with tiny payload"; \
+    flags:PA,12; dsize:1<>10; \
+    detection_filter:track by_src,count 100,seconds 1; \
+    classtype:attempted-dos; sid:1700004; rev:1;)
+
+# 4. Biến thể chậm của mục 2/3 (tốc độ thấp nhưng kéo dài)
+alert tcp any any -> $HOME_NET any ( \
+    msg:"TCP PSH+ACK sustained empty/tiny payload from single source (slow DoS)"; \
+    flags:PA,12; dsize:<=10; \
+    detection_filter:track by_src,count 500,seconds 10; \
+    classtype:attempted-dos; sid:1700005; rev:1;)

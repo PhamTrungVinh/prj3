@@ -1,0 +1,174 @@
+# ============================================================================
+# Snort 3 (3.10.x) - Rule tổng quát phát hiện brute-force / password spraying SMB
+#
+# Không gắn với IP, tên tài khoản hay công cụ cụ thể.
+# Bao phủ: SMB1, SMB2/3, NTLMSSP, cả cổng 445 (direct TCP) và 139 (NetBIOS).
+#
+# Yêu cầu trong snort.lua:
+#   HOME_NET = '192.168.0.0/16'     -- đổi theo mạng của bạn
+#   ips = { enable_builtin_rules = true, include = 'smb-bruteforce-snort3.rules' }
+# hoặc chạy trực tiếp:
+#   snort -c snort.lua -R smb-bruteforce-snort3.rules -r sample.pcapng -A alert_fast
+#
+# Nguồn (any) được để mở có chủ đích: brute-force từ máy nội bộ đã bị chiếm
+# (lateral movement) cũng quan trọng không kém từ bên ngoài.
+#
+# Bố cục byte dùng trong rule (payload TCP, đã gồm NBSS header 4 byte):
+#   SMB1 : [0-3]=NBSS  [4-7]=FF 'S' 'M' 'B'  [8]=command  [9-12]=NT status (LE)
+#   SMB2 : [0-3]=NBSS  [4-7]=FE 'S' 'M' 'B'  [8-9]=0x0040  [12-15]=status (LE)
+#          [16-17]=command (Session Setup = 01 00)
+#   NT status lỗi đăng nhập (dạng little-endian trên dây):
+#     C000006D STATUS_LOGON_FAILURE       -> 6D 00 00 C0
+#     C000006A STATUS_WRONG_PASSWORD      -> 6A 00 00 C0
+#     C0000064 STATUS_NO_SUCH_USER        -> 64 00 00 C0
+#     C000006E STATUS_ACCOUNT_RESTRICTION -> 6E 00 00 C0
+#     C0000071 STATUS_PASSWORD_EXPIRED    -> 71 00 00 C0
+#     C0000072 STATUS_ACCOUNT_DISABLED    -> 72 00 00 C0
+#     C0000234 STATUS_ACCOUNT_LOCKED_OUT  -> 34 02 00 C0
+#   (C0000016 STATUS_MORE_PROCESSING_REQUIRED là bình thường, KHÔNG phải lỗi)
+# ============================================================================
+
+# ---------------------------------------------------------------------------
+# A. PHÁT HIỆN THEO PHÍA SERVER - phản hồi lỗi đăng nhập (độ tin cậy cao nhất)
+#    Tracking by_dst vì dst của response chính là kẻ đang thử mật khẩu.
+# ---------------------------------------------------------------------------
+
+alert tcp $HOME_NET [139,445] -> any any ( \
+    msg:"SMB1 repeated authentication failures (brute-force)"; \
+    flow:to_client,established; \
+    content:"|FF|SMB|73|",offset 4,depth 5,fast_pattern; \
+    pcre:"/^.{9}[\x64\x6a\x6d\x6e\x71\x72]\x00\x00\xC0/s"; \
+    detection_filter:track by_dst,count 10,seconds 30; \
+    classtype:attempted-admin; sid:1100001; rev:2;)
+
+alert tcp $HOME_NET [139,445] -> any any ( \
+    msg:"SMB2/3 repeated authentication failures (brute-force)"; \
+    flow:to_client,established; \
+    content:"|FE|SMB|40 00|",offset 4,depth 6,fast_pattern; \
+    pcre:"/^.{12}[\x64\x6a\x6d\x6e\x71\x72]\x00\x00\xC0\x01\x00/s"; \
+    detection_filter:track by_dst,count 10,seconds 30; \
+    classtype:attempted-admin; sid:1100002; rev:2;)
+
+# Server báo tài khoản bị khóa (hệ quả của brute-force) - cảnh báo ngay, không cần ngưỡng
+alert tcp $HOME_NET [139,445] -> any any ( \
+    msg:"SMB authentication rejected: ACCOUNT_LOCKED_OUT"; \
+    flow:to_client,established; \
+    content:"|FF|SMB|73 34 02 00 C0|",offset 4,depth 9,fast_pattern; \
+    classtype:attempted-admin; sid:1100003; rev:2;)
+
+alert tcp $HOME_NET [139,445] -> any any ( \
+    msg:"SMB2/3 authentication rejected: ACCOUNT_LOCKED_OUT"; \
+    flow:to_client,established; \
+    content:"|FE|SMB|40 00|",offset 4,depth 6; \
+    content:"|34 02 00 C0 01 00|",offset 12,depth 6,fast_pattern; \
+    classtype:attempted-admin; sid:1100004; rev:2;)
+
+# ---------------------------------------------------------------------------
+# B. PHÁT HIỆN THEO PHÍA CLIENT - tốc độ gửi yêu cầu đăng nhập
+#    Dùng khi không thấy được response (traffic một chiều, SPAN lệch...).
+# ---------------------------------------------------------------------------
+
+# SMB1 Session Setup AndX request: nhiều lần từ một nguồn
+alert tcp any any -> $HOME_NET [139,445] ( \
+    msg:"SMB1 Session Setup request flood from single source (brute-force)"; \
+    flow:to_server,established; \
+    content:"|FF|SMB|73|",offset 4,depth 5,fast_pattern; \
+    detection_filter:track by_src,count 20,seconds 10; \
+    classtype:attempted-admin; sid:1100010; rev:2;)
+
+# SMB2/3 Session Setup request (command 0x0001): nhiều lần từ một nguồn
+alert tcp any any -> $HOME_NET [139,445] ( \
+    msg:"SMB2/3 Session Setup request flood from single source (brute-force)"; \
+    flow:to_server,established; \
+    content:"|FE|SMB|40 00|",offset 4,depth 6; \
+    content:"|01 00|",offset 16,depth 2; \
+    detection_filter:track by_src,count 20,seconds 10; \
+    classtype:attempted-admin; sid:1100011; rev:2;)
+
+# NTLMSSP AUTHENTICATE (message type 3) - dùng chung cho SMB1 extended security và SMB2/3
+alert tcp any any -> $HOME_NET [139,445] ( \
+    msg:"SMB NTLMSSP AUTHENTICATE flood from single source (brute-force)"; \
+    flow:to_server,established; \
+    content:"NTLMSSP|00 03 00 00 00|",fast_pattern; \
+    detection_filter:track by_src,count 20,seconds 10; \
+    classtype:attempted-admin; sid:1100012; rev:2;)
+
+# ---------------------------------------------------------------------------
+# C. TỔNG KHỐI LƯỢNG ĐĂNG NHẬP TỚI MỘT SERVER (ứng viên password spraying)
+#    LƯU Ý: Snort 3 KHÔNG đếm được số nguồn khác nhau. Các rule này chỉ đếm
+#    TỔNG sự kiện tới một server (by_dst), nên một nguồn duy nhất đủ nhanh cũng
+#    kích hoạt (khi đó sẽ trùng với nhóm B). Để xác nhận spraying thật sự, hãy
+#    đếm số src_ip khác nhau theo dst_ip trong alert ở SIEM, ví dụ:
+#      sid in (1100001,1100002,1100022,1100023) AND dc(src_ip) >= 5 trong 30 phút
+#    (với alert nhóm A, src_ip của alert là server; kẻ tấn công nằm ở dst_ip
+#     của alert, hãy đảo lại khi viết truy vấn).
+# ---------------------------------------------------------------------------
+alert tcp any any -> $HOME_NET [139,445] ( \
+    msg:"SMB1 high aggregate login volume to single host (spraying candidate)"; \
+    flow:to_server,established; \
+    content:"|FF|SMB|73|",offset 4,depth 5,fast_pattern; \
+    detection_filter:track by_dst,count 200,seconds 30; \
+    classtype:attempted-admin; sid:1100020; rev:2;)
+
+alert tcp any any -> $HOME_NET [139,445] ( \
+    msg:"SMB2/3 high aggregate login volume to single host (spraying candidate)"; \
+    flow:to_server,established; \
+    content:"|FE|SMB|40 00|",offset 4,depth 6; \
+    content:"|01 00|",offset 16,depth 2; \
+    detection_filter:track by_dst,count 200,seconds 30; \
+    classtype:attempted-admin; sid:1100021; rev:2;)
+
+# Server phát ra nhiều lỗi đăng nhập trong thời gian dài, tính theo server (by_src
+# của response). Ít báo nhầm hơn đếm request vì chỉ tính lần thử thất bại.
+alert tcp $HOME_NET [139,445] -> any any ( \
+    msg:"SMB1 server issuing many auth failures to any clients (spraying candidate)"; \
+    flow:to_client,established; \
+    content:"|FF|SMB|73|",offset 4,depth 5,fast_pattern; \
+    pcre:"/^.{9}[\x64\x6a\x6d\x6e\x71\x72]\x00\x00\xC0/s"; \
+    detection_filter:track by_src,count 100,seconds 60; \
+    classtype:attempted-admin; sid:1100022; rev:1;)
+
+alert tcp $HOME_NET [139,445] -> any any ( \
+    msg:"SMB2/3 server issuing many auth failures to any clients (spraying candidate)"; \
+    flow:to_client,established; \
+    content:"|FE|SMB|40 00|",offset 4,depth 6,fast_pattern; \
+    pcre:"/^.{12}[\x64\x6a\x6d\x6e\x71\x72]\x00\x00\xC0\x01\x00/s"; \
+    detection_filter:track by_src,count 100,seconds 60; \
+    classtype:attempted-admin; sid:1100023; rev:1;)
+
+# ---------------------------------------------------------------------------
+# D. HÀNH VI CẤP KẾT NỐI - mỗi lần thử mật khẩu = 1 kết nối TCP mới
+#    (đặc trưng của hydra/medusa/ncrack/crackmapexec chạy nhiều luồng)
+# ---------------------------------------------------------------------------
+alert tcp any any -> $HOME_NET [139,445] ( \
+    msg:"High rate of new TCP connections to SMB from single source"; \
+    flags:S,12; \
+    detection_filter:track by_src,count 50,seconds 10; \
+    classtype:attempted-recon; sid:1100030; rev:2;)
+
+# Negotiate lặp lại liên tục (mỗi kết nối brute-force đều mở đầu bằng Negotiate)
+alert tcp any any -> $HOME_NET [139,445] ( \
+    msg:"SMB1 Negotiate flood from single source"; \
+    flow:to_server,established; \
+    content:"|FF|SMB|72|",offset 4,depth 5,fast_pattern; \
+    detection_filter:track by_src,count 50,seconds 10; \
+    classtype:attempted-recon; sid:1100031; rev:2;)
+
+alert tcp any any -> $HOME_NET [139,445] ( \
+    msg:"SMB2/3 Negotiate flood from single source"; \
+    flow:to_server,established; \
+    content:"|FE|SMB|40 00|",offset 4,depth 6; \
+    content:"|00 00|",offset 16,depth 2; \
+    detection_filter:track by_src,count 50,seconds 10; \
+    classtype:attempted-recon; sid:1100032; rev:2;)
+
+# ---------------------------------------------------------------------------
+# E. TÙY CHỌN - giám sát chính sách (bỏ comment nếu cần)
+# ---------------------------------------------------------------------------
+# SMBv1 đã lỗi thời và là mục tiêu của nhiều tấn công; nên tắt trên server.
+# alert tcp any any -> $HOME_NET [139,445] ( \
+#     msg:"SMBv1 usage detected (deprecated protocol)"; \
+#     flow:to_server,established; \
+#     content:"|FF|SMB|72|",offset 4,depth 5,fast_pattern; \
+#     detection_filter:track by_src,count 1,seconds 300; \
+#     classtype:policy-violation; sid:1100040; rev:2;)

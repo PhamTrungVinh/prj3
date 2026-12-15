@@ -1,0 +1,44 @@
+# ============================================================================
+# Snort 3 (3.10.x) - Phát hiện brute-force FTP
+#
+# FTP truyền rõ nên thấy được cả lệnh USER/PASS lẫn phản hồi 530.
+# Số liệu từ pcap mẫu (attack-bruteforce-ssh-ftp, vsFTPd 3.0.2):
+#   3.352 kết nối, 13.328 USER, 10.000 PASS, 10.000 phản hồi "530 Login incorrect."
+#   tối đa 368 lỗi 530/30s, 256 SYN/60s tới cổng 21
+# Benign (benign-admin-activity): 2 lần đăng nhập thành công (230), 0 lần 530.
+#
+# Cổng FTP khác 21: đổi trong header. FTP thụ động (cổng dữ liệu) không liên quan.
+# ============================================================================
+
+# 1. Server trả nhiều lỗi 530 cho một client (tin cậy nhất)
+#    "530 " gồm cả "Login incorrect", "Login authentication failed",
+#    "User cannot log in"... tùy phần mềm FTP.
+alert tcp $HOME_NET 21 -> any any ( \
+    msg:"FTP repeated 530 login failures (brute-force)"; \
+    flow:to_client,established; \
+    content:"530 ",offset 0,depth 4,fast_pattern; \
+    detection_filter:track by_dst,count 10,seconds 30; \
+    classtype:attempted-admin; sid:1300001; rev:1;)
+
+# 2. Biến thể chậm: lỗi 530 kéo dài
+alert tcp $HOME_NET 21 -> any any ( \
+    msg:"FTP sustained 530 login failures (slow brute-force)"; \
+    flow:to_client,established; \
+    content:"530 ",offset 0,depth 4,fast_pattern; \
+    detection_filter:track by_dst,count 30,seconds 600; \
+    classtype:attempted-admin; sid:1300002; rev:1;)
+
+# 3. Phía client: nhiều lệnh PASS từ một nguồn (dùng khi không thấy response)
+alert tcp any any -> $HOME_NET 21 ( \
+    msg:"FTP PASS command flood from single source (brute-force)"; \
+    flow:to_server,established; \
+    content:"PASS ",nocase,offset 0,depth 5,fast_pattern; \
+    detection_filter:track by_src,count 15,seconds 30; \
+    classtype:attempted-admin; sid:1300003; rev:1;)
+
+# 4. Nhiều kết nối FTP mới từ một nguồn (mỗi vài lần thử là một kết nối mới)
+alert tcp any any -> $HOME_NET 21 ( \
+    msg:"FTP high rate of new connections from single source"; \
+    flags:S,12; \
+    detection_filter:track by_src,count 20,seconds 60; \
+    classtype:attempted-recon; sid:1300004; rev:1;)

@@ -1,0 +1,93 @@
+# ============================================================================
+# Snort 3 (3.10.x) - Phát hiện DoS tầng HTTP: HULK và Slowloris
+#
+# Số liệu từ pcap mẫu (2 nguồn tấn công, nạn nhân cổng 80):
+#   HULK     : GET /?<RANDOM>=<RANDOM> + Cache-Control: no-cache + Keep-Alive: 1xx
+#              + Accept-Charset ISO-8859-1,utf-8;q=0.7,*;q=0.7 + Referer ...?q=<RANDOM>
+#              110.324 request, 145.819 SYN trong ~380 giây
+#   Slowloris: giữ hàng nghìn kết nối mở, gửi request line đứng riêng
+#              ("GET /?NNN HTTP/1.1\r\n") rồi từng đoạn header, KHÔNG BAO GIỜ gửi
+#              dòng trống kết thúc; server trả "400 Bad Request" khi hết thời gian
+#   Benign (3 file): tối đa 14 GET/10s, 6 SYN cổng 80/10s mỗi nguồn
+#
+# Cổng web khác: sửa danh sách [80,8080,8000]. Với HTTPS (443) Snort không thấy
+# nội dung nếu không giải mã; chỉ nhóm "tốc độ SYN" áp dụng được.
+# Lưu ý NAT/proxy/CDN: nhiều người dùng chung một IP nguồn có thể vượt ngưỡng
+# -> dùng suppress hoặc nâng ngưỡng cho IP đó.
+# ============================================================================
+
+# ---------------------------------------------------------------------------
+# A. HULK
+# ---------------------------------------------------------------------------
+
+# 1. Chữ ký công cụ: tham số URI ngẫu nhiên + bộ header đặc trưng
+alert http any any -> $HOME_NET any ( \
+    msg:"HTTP DoS HULK tool signature"; \
+    http_header; \
+    content:"Accept-Charset: ISO-8859-1,utf-8;q=0.7,*;q=0.7",fast_pattern; \
+    content:"Cache-Control: no-cache"; \
+    pcre:"/Keep-Alive: [0-9]{2,3}\r\n/"; \
+    pcre:"/Referer: https?:\/\/[^\r]*\?q=[A-Za-z0-9]{1,16}\r\n/"; \
+    http_uri; \
+    pcre:"/^\/\?[A-Za-z0-9]{1,16}=[A-Za-z0-9]{1,16}$/"; \
+    detection_filter:track by_src,count 5,seconds 10; \
+    classtype:attempted-dos; sid:1400001; rev:1;)
+
+# 2. Flood GET từ một nguồn (không phụ thuộc công cụ)
+#    Chỉ khớp request HOÀN CHỈNH (có \r\n\r\n) để không trùng với Slowloris
+#    (1400010/1400011) vốn gửi request dở dang.
+alert tcp any any -> $HOME_NET [80,8080,8000] ( \
+    msg:"HTTP GET flood from single source (DoS)"; \
+    flow:to_server,established; \
+    content:"GET ",offset 0,depth 4,fast_pattern; \
+    content:"|0D 0A 0D 0A|"; \
+    detection_filter:track by_src,count 100,seconds 10; \
+    classtype:attempted-dos; sid:1400002; rev:2;)
+
+# 3. Flood SYN tới cổng web từ một nguồn
+alert tcp any any -> $HOME_NET [80,8080,8000] ( \
+    msg:"HTTP port high rate of new connections from single source (DoS)"; \
+    flags:S,12; \
+    detection_filter:track by_src,count 50,seconds 10; \
+    classtype:attempted-dos; sid:1400003; rev:1;)
+
+# ---------------------------------------------------------------------------
+# B. SLOWLORIS
+# ---------------------------------------------------------------------------
+
+# 4. Request line gửi đứng riêng trong một segment (trình duyệt thật gửi
+#    request line cùng toàn bộ header trong một lần)
+alert tcp any any -> $HOME_NET [80,8080,8000] ( \
+    msg:"HTTP Slowloris - request line alone in segment (incomplete headers)"; \
+    flow:to_server,established; \
+    dsize:10<>200; \
+    content:" HTTP/1.",fast_pattern; \
+    pcre:"/^(GET|POST|HEAD|PUT|DELETE|OPTIONS|PATCH) [^\r\n ]{1,150} HTTP\/1\.[01]\r\n$/"; \
+    detection_filter:track by_src,count 20,seconds 60; \
+    classtype:attempted-dos; sid:1400010; rev:1;)
+
+# 5. Đoạn chỉ chứa header (không phải request line, không có dòng trống kết thúc)
+alert tcp any any -> $HOME_NET [80,8080,8000] ( \
+    msg:"HTTP Slowloris - header-only fragments (request never completed)"; \
+    flow:to_server,established; \
+    dsize:5<>400; \
+    content:": ",fast_pattern; \
+    pcre:"/^(?!(GET|POST|HEAD|PUT|DELETE|OPTIONS|PATCH|CONNECT|TRACE) )[A-Za-z][A-Za-z0-9-]{1,30}: [^\r\n]*\r\n([A-Za-z][A-Za-z0-9-]{1,30}: [^\r\n]*\r\n)*$/"; \
+    detection_filter:track by_src,count 20,seconds 60; \
+    classtype:attempted-dos; sid:1400011; rev:1;)
+
+# 6. Server liên tục trả 400/408 (timeout request chưa hoàn tất) cho một client
+alert tcp $HOME_NET [80,8080,8000] -> any any ( \
+    msg:"HTTP server sending many 400/408 responses to single client (Slowloris)"; \
+    flow:to_client,established; \
+    content:"HTTP/1.",offset 0,depth 7,fast_pattern; \
+    pcre:"/^HTTP\/1\.[01] (400|408) /"; \
+    detection_filter:track by_dst,count 20,seconds 60; \
+    classtype:attempted-dos; sid:1400012; rev:1;)
+
+# 7. Biến thể chậm: kết nối mới đều đặn, kéo dài (Slowloris tạo ~1 kết nối/giây)
+alert tcp any any -> $HOME_NET [80,8080,8000] ( \
+    msg:"HTTP port sustained new connections from single source (slow DoS)"; \
+    flags:S,12; \
+    detection_filter:track by_src,count 100,seconds 300; \
+    classtype:attempted-dos; sid:1400013; rev:1;)

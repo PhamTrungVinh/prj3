@@ -1,0 +1,70 @@
+# ============================================================================
+# Snort 3 (3.10.x) - Phát hiện DoS UDP (flood + reflection/amplification)
+#
+# LƯU Ý: không có pcap tấn công UDP flood để kiểm chứng. Ngưỡng chọn dựa trên
+# traffic benign có sẵn, cộng với đặc điểm chung của loại tấn công này.
+#
+# Đo trên 3 file benign:
+#   - UDP không thuộc DNS/QUIC/mDNS/NetBIOS/NTP/DHCP: 0 gói. Toàn bộ UDP lớn
+#     là QUIC (cổng 443): tới 490 gói >1000 byte/giây trong benign-user-activity.
+#     => bắt buộc loại cổng 443 (và 53, 123...) khỏi rule flood, nếu không sẽ báo
+#        nhầm hàng loạt khi xem video/duyệt web.
+#   - Phản hồi từ cổng dịch vụ (53/123...) lớn hơn 200 byte: tối đa 8 gói/10 giây.
+#
+# Header: alert udp any <cổng nguồn loại trừ> -> $HOME_NET <cổng đích loại trừ>
+# Cổng NGUỒN loại trừ có thêm 19,161,389,11211 để các rule flood (1-4) không trùng
+# với rule phản hồi khuếch đại 1600006 (cùng một gói không báo cả hai).
+# Danh sách cổng loại trừ dùng trong các rule flood:
+#   53 DNS, 67/68 DHCP, 123 NTP, 137/138 NetBIOS, 443 QUIC,
+#   1900 SSDP, 5353 mDNS, 5355 LLMNR
+# Dịch vụ UDP riêng của bạn (VoIP/RTP, game, syslog, VPN) có tốc độ cao hợp lệ:
+# thêm cổng đó vào danh sách loại trừ, hoặc dùng suppress cho IP tương ứng.
+# ============================================================================
+
+# 1. UDP flood từ một nguồn tới host của bạn
+alert udp any ![53,67,68,123,137,138,443,1900,5353,5355,19,161,389,11211] -> $HOME_NET ![53,67,68,123,137,138,443,1900,5353,5355] ( \
+    msg:"UDP flood from single source (DoS)"; \
+    detection_filter:track by_src,count 500,seconds 1; \
+    classtype:attempted-dos; sid:1600001; rev:1;)
+
+# 2. Tổng UDP tới MỘT host từ nhiều nguồn (flood phân tán / giả mạo IP nguồn)
+alert udp any ![53,67,68,123,137,138,443,1900,5353,5355,19,161,389,11211] -> $HOME_NET ![53,67,68,123,137,138,443,1900,5353,5355] ( \
+    msg:"UDP flood against single host (distributed DoS)"; \
+    detection_filter:track by_dst,count 1000,seconds 1; \
+    classtype:attempted-dos; sid:1600002; rev:1;)
+
+# 3. Biến thể chậm: tốc độ vừa nhưng kéo dài
+alert udp any ![53,67,68,123,137,138,443,1900,5353,5355,19,161,389,11211] -> $HOME_NET ![53,67,68,123,137,138,443,1900,5353,5355] ( \
+    msg:"UDP sustained high packet rate from single source (slow DoS)"; \
+    detection_filter:track by_src,count 2000,seconds 10; \
+    classtype:attempted-dos; sid:1600003; rev:1;)
+
+# 4. Datagram UDP lớn với tốc độ cao (làm nghẽn băng thông)
+alert udp any ![53,67,68,123,137,138,443,1900,5353,5355,19,161,389,11211] -> $HOME_NET ![53,67,68,123,137,138,443,1900,5353,5355] ( \
+    msg:"UDP large datagram flood against single host"; \
+    dsize:>1000; \
+    detection_filter:track by_dst,count 100,seconds 1; \
+    classtype:attempted-dos; sid:1600004; rev:1;)
+
+# 5. UDP phân mảnh với tốc độ cao
+alert udp any any -> $HOME_NET any ( \
+    msg:"UDP fragmented packet flood from single source"; \
+    fragbits:M; \
+    detection_filter:track by_src,count 100,seconds 1; \
+    classtype:attempted-dos; sid:1600005; rev:1;)
+
+# 6. Reflection/amplification: phản hồi lớn từ dịch vụ UDP dồn về một host
+#    (chargen 19, DNS 53, NTP 123, SNMP 161, CLDAP 389, SSDP 1900, memcached 11211)
+#    Nạn nhân nhận phản hồi cho yêu cầu mà mình không hề gửi.
+alert udp any [19,53,123,161,389,1900,11211] -> $HOME_NET any ( \
+    msg:"UDP amplification: large responses from service port flooding single host"; \
+    dsize:>200; \
+    detection_filter:track by_dst,count 50,seconds 5; \
+    classtype:attempted-dos; sid:1600006; rev:1;)
+
+# 7. Yêu cầu amplification gửi tới server của bạn bị lợi dụng làm bàn đạp
+#    (server trả lời nhiều lần với gói lớn hơn nhiều so với yêu cầu)
+alert udp any any -> $HOME_NET [19,123,161,389,1900,11211] ( \
+    msg:"UDP amplification service queried at high rate from single source"; \
+    detection_filter:track by_src,count 100,seconds 5; \
+    classtype:attempted-dos; sid:1600007; rev:1;)

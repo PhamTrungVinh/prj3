@@ -1,0 +1,71 @@
+# ============================================================================
+# Snort 3 (3.10.x) - Phát hiện DoS ICMP
+#
+# LƯU Ý: không có pcap tấn công ICMP flood để kiểm chứng. Rule viết theo đặc
+# điểm chung của loại tấn công này; ngưỡng dựa trên hành vi bình thường
+# (ping thường ~1 gói/giây) chứ không đo từ mẫu tấn công. Cần tinh chỉnh với
+# traffic thật của bạn trước khi dùng cho mục đích chặn.
+#
+# Dữ liệu có sẵn dùng để đối chiếu:
+#   - 3 file benign hoàn toàn KHÔNG có ICMP.
+#   - Trong attack-bruteforce-ssh-ftp có quét ping (nmap): 508 echo request tới
+#     nhiều host, tới 251 gói/giây từ một nguồn nhưng chỉ 1 gói tới mỗi đích.
+#     => rule theo nguồn (1500001) sẽ báo cả quét ping; rule theo đích (1500002)
+#        thì không, nên dùng để phân biệt flood thật với quét.
+# ============================================================================
+
+# 1. Echo request flood từ một nguồn (ping -f và các công cụ flood).
+#    Cũng khớp quét ping tốc độ cao.
+alert icmp any any -> $HOME_NET any ( \
+    msg:"ICMP echo request flood from single source (DoS or ping sweep)"; \
+    itype:8; \
+    detection_filter:track by_src,count 100,seconds 1; \
+    classtype:attempted-dos; sid:1500001; rev:1;)
+
+# 2. Tổng echo request tới MỘT đích từ nhiều nguồn (flood phân tán / giả mạo IP)
+alert icmp any any -> $HOME_NET any ( \
+    msg:"ICMP echo request flood against single host (distributed DoS)"; \
+    itype:8; \
+    detection_filter:track by_dst,count 300,seconds 1; \
+    classtype:attempted-dos; sid:1500002; rev:1;)
+
+# 3. Biến thể chậm: tốc độ vừa phải nhưng kéo dài
+alert icmp any any -> $HOME_NET any ( \
+    msg:"ICMP echo request sustained from single source (slow DoS)"; \
+    itype:8; \
+    detection_filter:track by_src,count 300,seconds 10; \
+    classtype:attempted-dos; sid:1500003; rev:1;)
+
+# 4. Echo request có payload lớn (ping mặc định chỉ 32-56 byte)
+alert icmp any any -> $HOME_NET any ( \
+    msg:"ICMP large echo request flood (oversized payload)"; \
+    itype:8; dsize:>1000; \
+    detection_filter:track by_src,count 10,seconds 10; \
+    classtype:attempted-dos; sid:1500004; rev:1;)
+
+# 5. Echo reply dồn về một host: smurf / reflection (host không hề gửi ping)
+alert icmp any any -> $HOME_NET any ( \
+    msg:"ICMP echo reply flood to single host (smurf/reflection)"; \
+    itype:0; \
+    detection_filter:track by_dst,count 100,seconds 1; \
+    classtype:attempted-dos; sid:1500005; rev:1;)
+
+# 6. Flood thông báo lỗi ICMP (unreachable) - backscatter hoặc tấn công
+alert icmp any any -> $HOME_NET any ( \
+    msg:"ICMP destination unreachable flood to single host"; \
+    itype:3; \
+    detection_filter:track by_dst,count 100,seconds 1; \
+    classtype:attempted-dos; sid:1500006; rev:1;)
+
+# 7. ICMP bị phân mảnh với tốc độ cao (ping of death / fragment flood)
+alert icmp any any -> $HOME_NET any ( \
+    msg:"ICMP fragmented packet flood from single source"; \
+    fragbits:M; \
+    detection_filter:track by_src,count 20,seconds 10; \
+    classtype:attempted-dos; sid:1500007; rev:1;)
+
+# Smurf (echo tới địa chỉ broadcast): cần địa chỉ broadcast của mạng bạn, ví dụ
+# với mạng 192.168.1.0/24, bỏ comment và sửa lại:
+# alert icmp any any -> 192.168.1.255 any ( \
+#     msg:"ICMP echo to broadcast address (smurf)"; \
+#     itype:8; classtype:attempted-dos; sid:1500008; rev:1;)
