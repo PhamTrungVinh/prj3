@@ -1,7 +1,7 @@
 """Phân loại một incident vào một trong các loại tấn công mà bộ rule có.
 
 Hai lớp, theo thứ tự:
-  1. signature : tìm từ khoá trong msg của rule (và tên category) -> độ tin cậy cao
+  1. signature : mỗi signature trong top_signatures bỏ phiếu cho một loại tấn công, trọng số = số alert -> độ tin cậy cao
   2. protocol/port: dự phòng khi msg không chứa từ khoá -> độ tin cậy thấp hơn
 
 Lớp 2 dựa trên giả định "bộ rule chỉ có đúng các loại tấn công này", nên mọi alert
@@ -12,6 +12,7 @@ phân biệt được HTTP flood với TCP PSH-ACK flood cùng nhắm cổng web
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Optional
 
@@ -38,13 +39,13 @@ ATTACK_TYPES: dict[str, AttackType] = {a.id: a for a in (
 # Chỉnh các mẫu này cho khớp với msg thật trong file .rules của bạn.
 SIGNATURE_PATTERNS: tuple[tuple[str, re.Pattern], ...] = tuple(
     (aid, re.compile(rx, re.IGNORECASE)) for aid, rx in (
-        ("tcp_pshack_dos", r"psh[\s_\-/]*ack|pshack"),
+        ("tcp_pshack_dos", r"psh[\s_+&\-/]*ack|pshack"),
         ("icmp_dos", r"\bicmp\b|\bping\b"),
         ("udp_dos", r"\budp\b"),
         ("http_dos", r"\bhttp\b|slowloris|slowhttp"),
         ("ssh_bruteforce", r"\bssh\b"),
         ("ftp_bruteforce", r"\bftp\b"),
-        ("smb_bruteforce", r"\bsmb\b|microsoft-ds|netbios"),
+        ("smb_bruteforce", r"\bsmb\d*\b|ntlmssp|microsoft-ds|netbios"),
     )
 )
 
@@ -84,12 +85,29 @@ def _by_protocol_port(protocols: set[str], ports: set[int]) -> Optional[tuple[st
     return None
 
 
-def classify(incident: dict) -> Classification:
-    text = _text(incident)
+def _match_signature(sig: str) -> Optional[str]:
+    """Trả về attack_id đầu tiên khớp với một signature (thứ tự SIGNATURE_PATTERNS)."""
     for attack_id, rx in SIGNATURE_PATTERNS:
-        if rx.search(text):
-            return Classification(ATTACK_TYPES[attack_id], "signature", "high")
+        if rx.search(sig):
+            return attack_id
+    return None
 
+
+def classify(incident: dict) -> Classification:
+    # Lớp 1: mỗi signature bỏ phiếu cho loại tấn công của nó, trọng số = số alert.
+    votes: Counter = Counter()
+    for sig, n in incident.get("top_signatures", []):
+        attack_id = _match_signature(sig)
+        if attack_id:
+            votes[attack_id] += n
+
+    if votes:
+        attack_id, top = votes.most_common(1)[0]
+        share = top / sum(votes.values())
+        return Classification(ATTACK_TYPES[attack_id], "signature",
+                              "high" if share >= 0.8 else "medium")
+
+    # Lớp 2: dự phòng theo protocol/port như cũ
     fallback = _by_protocol_port(
         {str(p).upper() for p in incident.get("protocols", [])},
         set(incident.get("victim_ports", [])),

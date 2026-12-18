@@ -19,7 +19,7 @@ from models import CaptureInfo
 SNORT_ALERT_FILE = "alert_json.txt"
 SNORT_RESULT_FILE = "result.json"
 CAPTURE_META_FILE = "capture.json"
-
+CORRELATION_INCIDENTS_FILE = "incidents.json"
 
 class FileManager:
     def __init__(self, output_dir: str | Path):
@@ -39,6 +39,9 @@ class FileManager:
     def normalized_dir(self, capture: CaptureInfo) -> Path:
         return self._ensure(self.capture_dir(capture) / "normalized")
 
+    def correlation_dir(self, capture: CaptureInfo) -> Path:
+        return self._ensure(self.capture_dir(capture) / "correlation")
+
     # ---------- file ----------
     def capture_meta_file(self, capture: CaptureInfo) -> Path:
         return self.capture_dir(capture) / CAPTURE_META_FILE
@@ -48,6 +51,9 @@ class FileManager:
 
     def snort_result_file(self, capture: CaptureInfo) -> Path:
         return self.snort_dir(capture) / SNORT_RESULT_FILE
+
+    def incidents_file(self, capture: CaptureInfo) -> Path:
+        return self.correlation_dir(capture) / CORRELATION_INCIDENTS_FILE
 
     # ---------- JSON ----------
     def write_capture_meta(self, capture: CaptureInfo) -> Path:

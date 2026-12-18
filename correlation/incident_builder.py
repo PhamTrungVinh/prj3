@@ -28,6 +28,7 @@ class Incident:
     attacker: str
     victims: list[str]
     stages: list[dict]
+    protocols: list[str]
     event_count: int
     top_signatures: list[list]      # [[signature, số lần], ...]
     victim_ports: list[int]
@@ -51,27 +52,32 @@ def make_incident_id(capture_id: str, attacker: str, name: str,
 
 def build_incident(capture_id: str, groups: list[AlertGroup], name: str,
                    kind: str, max_evidence: int = 50) -> Incident:
+    if not groups:
+        raise ValueError("build_incident cần ít nhất một nhóm")
     groups = sorted(groups, key=lambda g: (g.start, g.end))
     attacker = groups[0].attacker
     victims = sorted({g.victim for g in groups})
     start = min(g.start for g in groups)
     end = max(g.end for g in groups)
+    protocols: set[str] = set()
 
     signatures: Counter = Counter()
     ports: set[int] = set()
     for g in groups:
         signatures.update(g.signatures)
         ports |= g.victim_ports
+        protocols |= g.protocols
 
     priorities = [g.priority_min for g in groups if g.priority_min is not None]
     severities = [g.severity for g in groups if g.severity]
 
     evidence: list[str] = []
     truncated = any(g.evidence_truncated for g in groups)
+    quota = max(1, max_evidence // len(groups))
     for g in groups:
-        room = max_evidence - len(evidence)
+        room = min(quota, max_evidence - len(evidence))
         evidence.extend(g.evidence[:room])
-        if len(g.evidence) > room:
+        if room < len(g.evidence) or g.evidence_truncated:
             truncated = True
 
     return Incident(
@@ -92,6 +98,7 @@ def build_incident(capture_id: str, groups: list[AlertGroup], name: str,
             "event_count": g.count,
         } for g in groups],
         event_count=sum(g.count for g in groups),
+        protocols=sorted(protocols),
         top_signatures=[[s, n] for s, n in signatures.most_common(TOP_SIGNATURES)],
         victim_ports=sorted(ports)[:MAX_PORTS],
         victim_port_count=len(ports),
