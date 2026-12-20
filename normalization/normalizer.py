@@ -34,6 +34,8 @@ def split_addr_port(ap: str) -> Tuple[str, Optional[int]]:
 
     Lưu ý: IPv6 KHÔNG có ngoặc vuông ('2001:db8::1:80') không phân biệt được port,
     nên normalizer ưu tiên các field src_addr/src_port/dst_addr/dst_port."""
+    if not isinstance(ap, str):
+        raise ValueError("địa chỉ endpoint phải là chuỗi")
     ap = ap.strip()
     if ap.startswith("["):                       # [v6]:port
         host, _, rest = ap[1:].partition("]")
@@ -125,7 +127,7 @@ class SnortNormalizer:
                 raise SchemaError(f"{side}_port sai định dạng: {port!r}") from e
         try:
             ip, port = split_addr_port(raw[f"{side}_ap"])
-        except ValueError as e:
+        except (ValueError, TypeError, AttributeError) as e:
             raise SchemaError(f"{side}_ap sai định dạng: {e}") from e
         return Endpoint(ip, port)
 

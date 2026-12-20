@@ -203,9 +203,13 @@ class RuleCatalog:
             else:
                 log.warning("sid %s: classtype %r không có trong bảng classification",
                             opts["sid"], classtype)
-        return RuleInfo(gid=int(opts.get("gid", 1)), sid=int(opts["sid"]),
-                        rev=int(opts.get("rev", 1)), msg=msg,
-                        classtype=classtype, priority=priority)
+        try:
+            return RuleInfo(gid=int(opts.get("gid", 1)), sid=int(opts["sid"]),
+                            rev=int(opts.get("rev", 1)), msg=msg,
+                            classtype=classtype, priority=priority)
+        except ValueError:
+            log.warning("bỏ qua rule có gid/sid/rev không hợp lệ: %.120s", line)
+            return None
 
     # ---- tra cứu ---------------------------------------------------------
     def lookup(self, gid: int, sid: int, rev: int) -> Optional[RuleInfo]:

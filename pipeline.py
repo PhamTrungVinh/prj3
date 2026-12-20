@@ -78,6 +78,7 @@ class Pipeline:
             timeout=config.snort_timeout,
             extra_args=config.snort_extra_args,
             skip_done=not config.force,
+            fingerprint_paths=[p for p in (config.snort_conf, config.rule_path) if p],
         )
         # Thêm detector mới (behavior...) vào danh sách này.
         self.detectors: list[Detector] = [self.snort]

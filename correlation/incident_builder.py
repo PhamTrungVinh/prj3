@@ -44,9 +44,9 @@ class Incident:
 
 
 def make_incident_id(capture_id: str, attacker: str, name: str,
-                     victims: list[str], start: float) -> str:
+                     victims: list[str], start: float, family: str="") -> str:
     """Ổn định: chạy lại cùng dữ liệu cho cùng ID."""
-    raw = f"{capture_id}|{attacker}|{name}|{','.join(victims)}|{start:.6f}"
+    raw = f"{capture_id}|{attacker}|{name}|{family}|{','.join(victims)}|{start:.6f}"
     return "inc_" + hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
@@ -80,8 +80,10 @@ def build_incident(capture_id: str, groups: list[AlertGroup], name: str,
         if room < len(g.evidence) or g.evidence_truncated:
             truncated = True
 
+    family = ",".join(sorted({g.family for g in groups if g.family}))
+
     return Incident(
-        incident_id=make_incident_id(capture_id, attacker, name, victims, start),
+        incident_id=make_incident_id(capture_id, attacker, name, victims, start, family),
         capture_id=capture_id,
         kind=kind,
         name=name,

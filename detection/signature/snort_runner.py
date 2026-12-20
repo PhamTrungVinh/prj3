@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import hashlib
 from pathlib import Path
 from typing import Optional
 
@@ -35,6 +36,7 @@ class SnortRunner:
         extra_args: Optional[list[str]] = None,  # vd: ["--rule-path", "/etc/snort/rules"]
         skip_done: bool = True,
         alert_fields: str = DEFAULT_ALERT_FIELDS,
+        fingerprint_paths: Optional[list[Path]] = None,
     ):
         self.files = files
         self.snort_bin = snort_bin
@@ -43,7 +45,22 @@ class SnortRunner:
         self.extra_args = extra_args or []
         self.skip_done = skip_done
         self.alert_fields = alert_fields
+        self.fingerprint_paths = [Path(p) for p in (fingerprint_paths or [])]
+        self._fp: Optional[str] = None
 
+    def _fingerprint(self) -> str:
+        if self._fp is None:                     # tính 1 lần cho cả lô
+            h = hashlib.sha256()
+            for p in self.fingerprint_paths:
+                files = (sorted(f for f in p.rglob("*")
+                                if f.suffix in {".rules", ".lua", ".config"})
+                        if p.is_dir() else [p])
+                for f in files:
+                    if f.is_file():
+                        h.update(f.name.encode())
+                        h.update(f.read_bytes())
+            self._fp = h.hexdigest()
+        return self._fp
     # ---------- kiểm tra môi trường ----------
     def check(self) -> None:
         """Gọi 1 lần trước khi chạy hàng loạt: kiểm tra binary và snort.lua."""
@@ -83,13 +100,15 @@ class SnortRunner:
         alert_file = self.files.snort_alert_file(capture)
         result_file = self.files.snort_result_file(capture)
         cmd = self._build_cmd(capture, snort_dir)
+        fp = self._fingerprint()
 
         # Chỉ dùng lại kết quả cũ nếu thành công VÀ chạy bằng đúng lệnh hiện tại
         # (đổi fields/rules/config thì phải chạy lại, tránh dùng log thiếu field).
         if self.skip_done:
             prev = self.files.read_json(result_file)
             if (prev and prev.get("status") == DetectionStatus.DONE.value
-                    and prev.get("details", {}).get("cmd") == cmd):
+                    and prev.get("details", {}).get("cmd") == cmd
+                    and prev.get("details", {}).get("fingerprint") == fp):
                 logger.info("Bỏ qua (đã xử lý): %s", capture.capture_id)
                 return DetectionResult(
                     detector=self.name,
@@ -134,7 +153,7 @@ class SnortRunner:
                 else None
             ),
             error=error,
-            details={"cmd": cmd},
+            details={"cmd": cmd, "fingerprint": fp},
         )
         self.files.write_json(result_file, result.to_dict())
         return result

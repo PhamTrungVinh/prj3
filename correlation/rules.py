@@ -48,15 +48,13 @@ LOGIN_ATTACK = _stage("login-attack", "suspicious-login", "default-login-attempt
 COMPROMISE = _stage("compromise", "successful-admin", "successful-user",
                     "trojan-activity", "malware-cnc")
 
-DEFAULT_RULES: tuple[ChainRule, ...] = (
-    ChainRule("recon_to_exploit", "Thăm dò rồi khai thác cùng một đích",
-              (RECON, EXPLOIT)),
-    ChainRule("exploit_to_compromise", "Khai thác rồi có dấu hiệu bị chiếm quyền",
-              (EXPLOIT, COMPROMISE)),
-    ChainRule("login_attack_to_compromise", "Dò mật khẩu rồi đăng nhập thành công",
-              (LOGIN_ATTACK, COMPROMISE)),
+DEFAULT_RULES = (
+    ChainRule("recon_to_compromise", "Thăm dò, khai thác rồi chiếm quyền",
+              (RECON, EXPLOIT, COMPROMISE)),
+    ChainRule("recon_to_exploit", ...),
+    ChainRule("exploit_to_compromise", ...),
+    ChainRule("login_attack_to_compromise", ...),
 )
-
 
 def find_chains(groups: Iterable[AlertGroup], rules: Iterable[ChainRule]
                 ) -> tuple[list[tuple[ChainRule, list[AlertGroup]]], list[AlertGroup]]:

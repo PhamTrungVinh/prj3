@@ -22,6 +22,12 @@ log = logging.getLogger(__name__)
 
 SEVERITY_RANK = {"informational": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
+FAMILY_BY_SID_PREFIX = {11: "smb", 12: "ssh", 13: "ftp", 14: "http",
+                        15: "icmp", 16: "udp", 17: "tcp_pshack"}
+
+def family_of(gid: int, sid: int) -> str:
+    """Rule tự viết (gid 1) -> họ theo tiền tố sid; rule khác -> chuỗi rỗng."""
+    return FAMILY_BY_SID_PREFIX.get(sid // 100000, "") if gid == 1 else ""  
 
 def parse_event_time(value: str) -> tuple[float, bool]:
     """ISO 8601 -> (epoch giây, có_timezone).
@@ -46,6 +52,7 @@ class Alert:
     t: float
     attacker: str
     victim: str
+    family: str
     kind: str                       # category.id, nếu không có thì "gid:sid"
     victim_port: Optional[int]
     protocol: str
@@ -59,7 +66,11 @@ class Alert:
     def from_event(cls, ev: dict) -> "Alert":
         """Ném KeyError/ValueError/TypeError nếu event thiếu trường cần thiết."""
         net, det = ev["network"], ev["detection"]
+        if not isinstance(net, dict) or not isinstance(det, dict):
+            raise ValueError("network và detection phải là object")
         src, dst = net["source"], net["destination"]
+        if not isinstance(src, dict) or not isinstance(dst, dict):
+            raise ValueError("network.source và network.destination phải là object")
         if net.get("direction") == "S2C":
             attacker, victim, victim_port = dst["ip"], src["ip"], src.get("port")
         else:
@@ -69,12 +80,16 @@ class Alert:
 
         category = det.get("category") or {}
         rule = det.get("rule") or {}
+        if not isinstance(category, dict) or not isinstance(rule, dict):
+            raise ValueError("detection.category và detection.rule phải là object")
         if category.get("id"):
             kind = category["id"]
         elif rule:
             kind = f"{rule['gid']}:{rule['sid']}"
         else:
             kind = "unknown"
+
+        family = family_of(rule["gid"], rule["sid"]) if rule else ""
 
         t, reliable = parse_event_time(ev["event_time"])
         return cls(
@@ -83,6 +98,7 @@ class Alert:
             signature=det.get("signature") or kind,
             priority=det.get("priority"), severity=det.get("severity"),
             category_name=category.get("name"), time_reliable=reliable,
+            family=family,
         )
 
 
@@ -103,6 +119,7 @@ class AlertGroup:
     severity: Optional[str] = None
     category_name: Optional[str] = None
     time_reliable: bool = True
+    family: str = ""
 
     def add(self, a: Alert, max_evidence: int) -> None:
         self.count += 1
@@ -133,16 +150,16 @@ def group_alerts(alerts: Iterable[Alert], gap: float = 60.0,
     groups: list[AlertGroup] = []
 
     for a in ordered:
-        key = (a.attacker, a.victim, a.kind)
+        key = (a.attacker, a.victim, a.kind, a.family)
         g = open_groups.get(key)
         if g is not None and a.t - g.end > gap:
             groups.append(g)
             g = None
         if g is None:
-            g = AlertGroup(a.attacker, a.victim, a.kind, start=a.t, end=a.t)
+            g = AlertGroup(a.attacker, a.victim, a.kind, start=a.t, end=a.t, family=a.family)
             open_groups[key] = g
         g.add(a, max_evidence)
 
     groups.extend(open_groups.values())
-    groups.sort(key=lambda g: (g.start, g.end, g.attacker, g.victim, g.kind))
+    groups.sort(key=lambda g: (g.start, g.end, g.attacker, g.victim, g.kind, g.family))
     return groups
